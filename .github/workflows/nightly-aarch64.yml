@@ -1,0 +1,224 @@
+name: Nightly aarch64
+
+# Builds the newest Azahar RF release with the patches in patches/ for Linux
+# aarch64 using pkgforge-dev's Azahar-AppImage-Enhanced recipe, and publishes it
+# here under the same tag.
+
+on:
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Azahar RF tag to build (default: newest release, pre-releases included)'
+        required: false
+      force:
+        description: Rebuild even if the release already exists
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: nightly-aarch64
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: rfandango/azahar-rf
+  RECIPE: pkgforge-dev/Azahar-AppImage-Enhanced
+  KEEP_RELEASES: 14
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      sha: ${{ steps.pick.outputs.sha }}
+      patchset: ${{ steps.pick.outputs.patchset }}
+      recipe: ${{ steps.pick.outputs.recipe }}
+      build: ${{ steps.pick.outputs.build }}
+      latest: ${{ steps.pick.outputs.latest }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Pick upstream release
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          # Azahar RF tags its app releases by commit (9399f2793, b36570a5a-rc for a
+          # pre-release); turnip-* releases are GPU drivers and are skipped.
+          newest=$(gh release list -R "$UPSTREAM" --exclude-drafts --limit 50 --json tagName,createdAt \
+            -q '[.[] | select(.tagName | test("^[0-9a-f]{7,40}(-rc)?$"))] | sort_by(.createdAt) | last | .tagName')
+          tag=${INPUT_TAG:-$newest}
+          # The tag is spliced into a sed expression in the build job.
+          if ! [[ "$tag" =~ ^[0-9a-f]{7,40}(-rc)?$ ]]; then
+            echo "::error::Unexpected tag '$tag'"
+            exit 1
+          fi
+          # A manual rebuild of an older tag must not become Latest.
+          if [ "$tag" = "$newest" ]; then latest=true; else latest=false; fi
+          sha=$(gh api "repos/$UPSTREAM/commits/$tag" -q .sha)
+          patchset=$(cat patches/*.patch 2> /dev/null | sha256sum | cut -c1-12)
+          recipe=$(gh api "repos/$RECIPE/commits/HEAD" -q .sha)
+          {
+            echo "tag=$tag"
+            echo "sha=$sha"
+            echo "recipe=$recipe"
+            echo "patchset=$patchset"
+            echo "latest=$latest"
+          } >> "$GITHUB_OUTPUT"
+          # Rebuilt when either upstream or the patches change.
+          if [ "$FORCE" != true ] &&
+             gh release view -R "$GITHUB_REPOSITORY" "$tag" --json body -q .body 2> /dev/null \
+               | grep -qF "Patch set: $patchset"; then
+            echo "$tag with patch set $patchset already published"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Building $tag, patch set $patchset"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # GitHub disables schedules after 60 days without commits; this resets it.
+      - name: Keep schedule alive
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/nightly-aarch64.yml/enable" || true
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    # Runner, container and setup action as in the recipe's own appimage.yml.
+    runs-on: ubuntu-24.04-arm
+    container: ghcr.io/pkgforge-dev/archlinux:latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.RECIPE }}
+          ref: ${{ needs.check.outputs.recipe }}
+
+      - uses: actions/checkout@v6
+        with:
+          path: .recipe
+
+      - name: Preparing Container
+        uses: pkgforge-dev/anylinux-setup-action@0964f2258d6c93d1391359978dde081fd8b3c6af # v2
+
+      - name: Adapt recipe
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          UPSTREAM_URL: https://github.com/${{ env.UPSTREAM }}.git
+        run: |
+          set -eu
+          deps=get-dependencies.sh
+          make=make-appimage.sh
+          # Each anchor must exist exactly once, or the recipe changed and needs a look.
+          anchor() {
+            [ "$(grep -c -- "$2" "$1")" = 1 ] || { echo "::error::$1: expected one line matching '$2'"; exit 1; }
+          }
+          anchor "$deps" '^REPO="https://github.com/azahar-emu/azahar.git"$'
+          anchor "$deps" '^[[:space:]]*TAG=\$(git tag '
+          anchor "$deps" '^git submodule update --init --recursive'
+          anchor "$deps" '-DENABLE_OPENGL=ON'
+          anchor "$deps" '-DCITRA_USE_PRECOMPILED_HEADERS=OFF'
+          anchor "$make" '^export APPNAME=Azahar$'
+          anchor "$make" '^quick-sharun /usr/bin/azahar'
+          # The container and setup action above are copied from the recipe's own workflow.
+          anchor .github/workflows/appimage.yml 'container: ghcr.io/pkgforge-dev/archlinux:latest$'
+          anchor .github/workflows/appimage.yml 'anylinux-setup-action@0964f2258d6c93d1391359978dde081fd8b3c6af'
+          # No git yet in this container, so checkout left no .git to diff against.
+          cp "$deps" "$deps.orig"
+          cp "$make" "$make.orig"
+          sed -i 's|^REPO=.*|REPO="'"$UPSTREAM_URL"'"|' "$deps"
+          sed -i 's/^\([[:space:]]*\)TAG=[$](git tag .*/\1TAG='"$TAG"'/' "$deps"
+          sed -i '/^git submodule update --init --recursive/a for p in "$GITHUB_WORKSPACE"/.recipe/patches/*.patch; do [ -e "$p" ] || continue; echo "Applying ${p##*/}"; git apply --index "$p"; done' "$deps"
+          # Azahar RF renders with Vulkan only: its OpenGL renderer no longer builds.
+          sed -i 's/-DENABLE_OPENGL=ON/-DENABLE_OPENGL=OFF/' "$deps"
+          # Some Azahar RF sources rely on precompiled headers for their includes.
+          sed -i 's/-DCITRA_USE_PRECOMPILED_HEADERS=OFF/-DCITRA_USE_PRECOMPILED_HEADERS=ON/' "$deps"
+          sed -i 's/^export APPNAME=Azahar$/export APPNAME=Azahar-RF/' "$make"
+          sed -i '/^quick-sharun \/usr\/bin\/azahar/a install -Dm644 "$(find ./azahar -maxdepth 1 -iname license.txt)" ./AppDir/share/licenses/azahar/LICENSE.txt' "$make"
+          diff -u "$deps.orig" "$deps" || true
+          diff -u "$make.orig" "$make" || true
+          rm "$deps.orig" "$make.orig"
+
+      - name: Install Dependencies
+        run: |
+          # Build dependencies of the DRM lease patch.
+          pacman -Syu --needed --noconfirm wayland libdrm file
+          /bin/sh ./get-dependencies.sh
+
+      - name: Make AppImage
+        run: /bin/sh ./make-appimage.sh
+
+      - name: Check AppImage
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          set -eu
+          app=$(ls dist/*.AppImage)
+          case "$app" in
+            *-"$TAG"-anylinux-aarch64.AppImage) ;;
+            *) echo "::error::Unexpected AppImage name $app"; exit 1 ;;
+          esac
+          file -L /usr/bin/azahar | tee /dev/stderr | grep -q 'ARM aarch64'
+          # The feature silently compiles out when its dependencies are missing.
+          grep -qa wp_drm_lease_device_v1 /usr/bin/azahar \
+            || { echo "::error::Built without DRM lease support"; exit 1; }
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/$app" --appimage-extract > /dev/null)
+          license=$(find ./azahar -maxdepth 1 -iname license.txt)
+          cmp "$license" "$RUNNER_TEMP"/squashfs-root/share/licenses/azahar/LICENSE.txt
+          cp "$license" dist/LICENSE.txt
+          (cd dist && sha256sum "${app#dist/}" > "${app#dist/}.sha256")
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AppImage-aarch64
+          path: dist
+
+  release:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: AppImage-aarch64
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          SHA: ${{ needs.check.outputs.sha }}
+          PATCHSET: ${{ needs.check.outputs.patchset }}
+          LATEST: ${{ needs.check.outputs.latest }}
+          RECIPE_SHA: ${{ needs.check.outputs.recipe }}
+        run: |
+          cd dist
+          shopt -s nullglob
+          patches=$(gh api "repos/$GITHUB_REPOSITORY/contents/patches?ref=$GITHUB_SHA" -q '.[].name | select(endswith(".patch"))')
+          notes=$(printf 'Linux aarch64 build of [%s %s](https://github.com/%s/releases/tag/%s), commit %s, with the patches below.\n' \
+            "$UPSTREAM" "$TAG" "$UPSTREAM" "$TAG" "$SHA")
+          notes+=$'\n\nSource: the upstream tag above plus [patches/](https://github.com/'"$GITHUB_REPOSITORY/tree/$GITHUB_SHA/patches"'). Packaged with [the '"$RECIPE"' recipe at '"${RECIPE_SHA:0:7}"'](https://github.com/'"$RECIPE/tree/$RECIPE_SHA"').'
+          notes+=$'\n\nThe "Source code" archives below are this build recipe, not Azahar RF source.'
+          notes+=$'\n\nPatches applied:\n'$(sed 's/^/- /' <<< "$patches")
+          notes+=$'\n\nPatch set: '"$PATCHSET"
+          gh release delete -R "$GITHUB_REPOSITORY" "$TAG" --cleanup-tag -y 2> /dev/null || true
+          # The tag points at this branch: upstream commits are not refs here.
+          gh release create -R "$GITHUB_REPOSITORY" "$TAG" *.AppImage *.AppImage.sha256 *.zsync LICENSE.txt \
+            --target "$GITHUB_SHA" --title "Azahar RF $TAG (aarch64)" --notes "$notes" --latest="$LATEST"
+
+      - name: Prune old releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # createdAt is the tag commit's date, the same for every release here.
+          gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName,publishedAt \
+            -q 'sort_by(.publishedAt) | reverse | .[].tagName' \
+            | tail -n +$((KEEP_RELEASES + 1)) \
+            | while read -r t; do gh release delete -R "$GITHUB_REPOSITORY" "$t" --cleanup-tag -y; done
