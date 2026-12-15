@@ -40,6 +40,7 @@ jobs:
       recipe: ${{ steps.pick.outputs.recipe }}
       build: ${{ steps.pick.outputs.build }}
       latest: ${{ steps.pick.outputs.latest }}
+      published: ${{ steps.pick.outputs.published }}
     steps:
       - uses: actions/checkout@v6
 
@@ -52,8 +53,9 @@ jobs:
         run: |
           # Azahar RF tags its app releases by commit (9399f2793, b36570a5a-rc for a
           # pre-release); turnip-* releases are GPU drivers and are skipped.
-          newest=$(gh release list -R "$UPSTREAM" --exclude-drafts --limit 50 --json tagName,createdAt \
-            -q '[.[] | select(.tagName | test("^[0-9a-f]{7,40}(-rc)?$"))] | sort_by(.createdAt) | last | .tagName')
+          # createdAt is the date of the tagged commit; Azahar RF can publish an older commit later.
+          newest=$(gh release list -R "$UPSTREAM" --exclude-drafts --limit 50 --json tagName,publishedAt \
+            -q '[.[] | select(.tagName | test("^[0-9a-f]{7,40}(-rc)?$"))] | sort_by(.publishedAt) | last | .tagName')
           tag=${INPUT_TAG:-$newest}
           # The tag is spliced into a sed expression in the build job.
           if ! [[ "$tag" =~ ^[0-9a-f]{7,40}(-rc)?$ ]]; then
@@ -63,6 +65,7 @@ jobs:
           # A manual rebuild of an older tag must not become Latest.
           if [ "$tag" = "$newest" ]; then latest=true; else latest=false; fi
           sha=$(gh api "repos/$UPSTREAM/commits/$tag" -q .sha)
+          published=$(gh release view -R "$UPSTREAM" "$tag" --json publishedAt -q .publishedAt)
           patchset=$(cat patches/*.patch 2> /dev/null | sha256sum | cut -c1-12)
           recipe=$(gh api "repos/$RECIPE/commits/HEAD" -q .sha)
           {
@@ -71,6 +74,7 @@ jobs:
             echo "recipe=$recipe"
             echo "patchset=$patchset"
             echo "latest=$latest"
+            echo "published=$published"
           } >> "$GITHUB_OUTPUT"
           # Rebuilt when either upstream or the patches change.
           if [ "$FORCE" != true ] &&
@@ -197,6 +201,7 @@ jobs:
           SHA: ${{ needs.check.outputs.sha }}
           PATCHSET: ${{ needs.check.outputs.patchset }}
           LATEST: ${{ needs.check.outputs.latest }}
+          PUBLISHED: ${{ needs.check.outputs.published }}
           RECIPE_SHA: ${{ needs.check.outputs.recipe }}
         run: |
           cd dist
@@ -209,15 +214,26 @@ jobs:
           notes+=$'\n\nPatches applied:\n'$(sed 's/^/- /' <<< "$patches")
           notes+=$'\n\nPatch set: '"$PATCHSET"
           gh release delete -R "$GITHUB_REPOSITORY" "$TAG" --cleanup-tag -y 2> /dev/null || true
-          # The tag points at this branch: upstream commits are not refs here.
+          # The self-updater offers the first release in GitHub's list, which is sorted by the date
+          # of each tag's commit. Tag each build on a commit of its own with this branch's files,
+          # dated when Azahar RF published the tag, so the list follows Azahar RF's release order
+          # even when an older tag is rebuilt. (Upstream commits are not refs here.)
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" -q .tree.sha)
+          bot_name='github-actions[bot]'
+          bot_email='41898299+github-actions[bot]@users.noreply.github.com'
+          target=$(gh api "repos/$GITHUB_REPOSITORY/git/commits" -f message="Azahar RF $TAG (aarch64)" \
+            -f tree="$tree" -f "parents[]=$GITHUB_SHA" \
+            -f "author[name]=$bot_name" -f "author[email]=$bot_email" -f "author[date]=$PUBLISHED" \
+            -f "committer[name]=$bot_name" -f "committer[email]=$bot_email" \
+            -f "committer[date]=$PUBLISHED" -q .sha)
           gh release create -R "$GITHUB_REPOSITORY" "$TAG" *.AppImage *.AppImage.sha256 *.zsync LICENSE.txt \
-            --target "$GITHUB_SHA" --title "Azahar RF $TAG (aarch64)" --notes "$notes" --latest="$LATEST"
+            --target "$target" --title "Azahar RF $TAG (aarch64)" --notes "$notes" --latest="$LATEST"
 
       - name: Prune old releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # createdAt is the tag commit's date, the same for every release here.
+          # Sorted by when each release was published.
           gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName,publishedAt \
             -q 'sort_by(.publishedAt) | reverse | .[].tagName' \
             | tail -n +$((KEEP_RELEASES + 1)) \
