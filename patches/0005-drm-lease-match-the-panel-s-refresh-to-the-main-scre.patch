@@ -219,7 +219,7 @@ index e77f94155..889f97ab6 100644
              LOG_CRITICAL(Render_Vulkan, "Leased display has no {}x{} mode", info.drm_mode_width,
                           info.drm_mode_height);
 diff --git a/src/video_core/renderer_vulkan/vk_present_window.cpp b/src/video_core/renderer_vulkan/vk_present_window.cpp
-index 7d92e0291..e4e9a710d 100644
+index 88447a24e..bf10a7a0a 100644
 --- a/src/video_core/renderer_vulkan/vk_present_window.cpp
 +++ b/src/video_core/renderer_vulkan/vk_present_window.cpp
 @@ -123,7 +123,8 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
@@ -232,8 +232,8 @@ index 7d92e0291..e4e9a710d 100644
  #ifdef ANDROID
      draws_into_swapchain = use_present_thread;
  #endif
-@@ -955,6 +956,26 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
- #endif
+@@ -958,6 +959,26 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
+     }
  
  #ifndef ANDROID
 +    // A leased panel follows the main screen's refresh: poll the window every
