@@ -219,10 +219,10 @@ index e77f94155..889f97ab6 100644
              LOG_CRITICAL(Render_Vulkan, "Leased display has no {}x{} mode", info.drm_mode_width,
                           info.drm_mode_height);
 diff --git a/src/video_core/renderer_vulkan/vk_present_window.cpp b/src/video_core/renderer_vulkan/vk_present_window.cpp
-index 88447a24e..bf10a7a0a 100644
+index ea4dc060d..1917c233d 100644
 --- a/src/video_core/renderer_vulkan/vk_present_window.cpp
 +++ b/src/video_core/renderer_vulkan/vk_present_window.cpp
-@@ -123,7 +123,8 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
+@@ -124,7 +124,8 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
                           emu_window.GetWindowInfo().type == Frontend::WindowSystemType::Drm},
        is_main_window{!emu_window.isSecondary()},
        drop_stale_frames{emu_window.GetWindowInfo().type == Frontend::WindowSystemType::Drm},
@@ -230,9 +230,9 @@ index 88447a24e..bf10a7a0a 100644
 +      last_render_surface{emu_window.GetWindowInfo().render_surface}, copy_meter{instance},
 +      drm_refresh_in_use{emu_window.GetWindowInfo().drm_mode_refresh} {
  #ifdef ANDROID
-     draws_into_swapchain = use_present_thread;
- #endif
-@@ -958,6 +959,26 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
+     const bool use_front_buffer = FrontBuffer::IsDisplayEligibleNow(
+         is_main_window, low_refresh_rate, vsync_enabled, Settings::GetFrameLimit());
+@@ -1010,6 +1011,26 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
      }
  
  #ifndef ANDROID
@@ -260,10 +260,10 @@ index 88447a24e..bf10a7a0a 100644
      const bool size_changed =
          swapchain.GetWidth() != frame->width || swapchain.GetHeight() != frame->height;
 diff --git a/src/video_core/renderer_vulkan/vk_present_window.h b/src/video_core/renderer_vulkan/vk_present_window.h
-index 43e815bd2..9015e42ca 100644
+index 70884d352..58e43ff51 100644
 --- a/src/video_core/renderer_vulkan/vk_present_window.h
 +++ b/src/video_core/renderer_vulkan/vk_present_window.h
-@@ -290,6 +290,10 @@ private:
+@@ -297,6 +297,10 @@ private:
      /// For the log: frames that got their image late, and for how long the render thread waited
      std::atomic<u32> late_count{};
      std::atomic<u64> late_wait_ns{};

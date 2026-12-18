@@ -15,22 +15,25 @@ vsync setting changed. The direct path now checks the same after each
 presented frame, comparing the size itself because Wayland and MoltenVK
 don't report a resize as out of date.
 ---
- .../renderer_vulkan/vk_present_window.cpp     | 22 +++++++++++++++----
+ .../renderer_vulkan/vk_present_window.cpp     | 23 ++++++++++++++++---
  .../renderer_vulkan/vk_present_window.h       |  3 +++
- 2 files changed, 21 insertions(+), 4 deletions(-)
+ 2 files changed, 23 insertions(+), 3 deletions(-)
 
 diff --git a/src/video_core/renderer_vulkan/vk_present_window.cpp b/src/video_core/renderer_vulkan/vk_present_window.cpp
-index bf10a7a0a..56a0fe0ed 100644
+index 1917c233d..0c42d0559 100644
 --- a/src/video_core/renderer_vulkan/vk_present_window.cpp
 +++ b/src/video_core/renderer_vulkan/vk_present_window.cpp
-@@ -125,11 +125,12 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
-       drop_stale_frames{emu_window.GetWindowInfo().type == Frontend::WindowSystemType::Drm},
-       last_render_surface{emu_window.GetWindowInfo().render_surface}, copy_meter{instance},
-       drm_refresh_in_use{emu_window.GetWindowInfo().drm_mode_refresh} {
--#ifdef ANDROID
-+    // With a present thread, render straight into the swapchain images instead of copying into them
-     draws_into_swapchain = use_present_thread;
--#endif
+@@ -129,12 +129,16 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
+ #ifdef ANDROID
+     const bool use_front_buffer = FrontBuffer::IsDisplayEligibleNow(
+         is_main_window, low_refresh_rate, vsync_enabled, Settings::GetFrameLimit());
+-    draws_into_swapchain = use_present_thread && !use_front_buffer;
+ #else
+     const bool use_front_buffer = false;
+ #endif
++    // With a present thread, render straight into the swapchain images instead of copying into
++    // them (unless Android scans out from a front buffer)
++    draws_into_swapchain = use_present_thread && !use_front_buffer;
      UpdateDisplay();
      if (draws_into_swapchain) {
 +        made_width = emu_window.GetFramebufferLayout().width;
@@ -38,7 +41,7 @@ index bf10a7a0a..56a0fe0ed 100644
          MakeImageFrames();
          present_thread =
              std::jthread([this](std::stop_token token) { DirectPresentThread(token); });
-@@ -780,6 +781,17 @@ void PresentWindow::DirectPresentThread(std::stop_token token) {
+@@ -803,6 +807,17 @@ void PresentWindow::DirectPresentThread(std::stop_token token) {
  }
  
  bool PresentWindow::IsOutdated() {
@@ -56,7 +59,7 @@ index bf10a7a0a..56a0fe0ed 100644
      return swapchain.IsOutputOutdated() || swapchain.IsPresentModeOutdated();
  }
  
-@@ -863,8 +875,10 @@ bool PresentWindow::RemakeImages(bool new_surface, std::stop_token token) {
+@@ -886,8 +901,10 @@ bool PresentWindow::RemakeImages(bool new_surface, std::stop_token token) {
                  instance.GetPresentQueue().waitIdle();
              }
              DestroyImageFrames();
@@ -70,10 +73,10 @@ index bf10a7a0a..56a0fe0ed 100644
                  MakeImageFrames();
              }
 diff --git a/src/video_core/renderer_vulkan/vk_present_window.h b/src/video_core/renderer_vulkan/vk_present_window.h
-index 9015e42ca..08011d803 100644
+index 58e43ff51..69edea62c 100644
 --- a/src/video_core/renderer_vulkan/vk_present_window.h
 +++ b/src/video_core/renderer_vulkan/vk_present_window.h
-@@ -294,6 +294,9 @@ private:
+@@ -301,6 +301,9 @@ private:
      // counter for polling the window for a new one.
      u32 drm_refresh_in_use{};
      u32 drm_poll_frames{};

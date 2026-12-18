@@ -12,15 +12,15 @@ emulation only waits if it runs past twice the panel's refresh rate.
 The leased panel uses the present window's copy path; drawing straight
 into swapchain images stays Android-only.
 ---
- .../renderer_vulkan/vk_present_window.cpp     | 37 ++++++++++++++++++-
+ .../renderer_vulkan/vk_present_window.cpp     | 39 +++++++++++++++++--
  .../renderer_vulkan/vk_present_window.h       |  6 +++
- 2 files changed, 41 insertions(+), 2 deletions(-)
+ 2 files changed, 42 insertions(+), 3 deletions(-)
 
 diff --git a/src/video_core/renderer_vulkan/vk_present_window.cpp b/src/video_core/renderer_vulkan/vk_present_window.cpp
-index c903ee8e9..7d92e0291 100644
+index fd04e0e59..ea4dc060d 100644
 --- a/src/video_core/renderer_vulkan/vk_present_window.cpp
 +++ b/src/video_core/renderer_vulkan/vk_present_window.cpp
-@@ -119,8 +119,10 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
+@@ -120,8 +120,10 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
        vsync_enabled{Settings::values.use_vsync.GetValue()},
        blit_supported{
            CanBlitToSwapchain(instance.GetPhysicalDevice(), swapchain.GetSurfaceFormat().format)},
@@ -31,20 +31,22 @@ index c903ee8e9..7d92e0291 100644
 +      drop_stale_frames{emu_window.GetWindowInfo().type == Frontend::WindowSystemType::Drm},
        last_render_surface{emu_window.GetWindowInfo().render_surface}, copy_meter{instance} {
  #ifdef ANDROID
-     draws_into_swapchain = use_present_thread;
-@@ -133,7 +135,10 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
-         return;
-     }
+     const bool use_front_buffer = FrontBuffer::IsDisplayEligibleNow(
+@@ -144,8 +146,11 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
  
--    const u32 num_images = swapchain.GetImageCount();
-+    // Frames are copied into the swapchain, so the pool can be larger than it.
+     // Secondary front-buffer sleeps on CPU for the secondary panel's independent CRTC idle porch;
+     // giving it 4 offscreen frames avoids back-pressuring GetRenderFrame() on the primary display.
+-    const u32 num_images =
+-        use_front_buffer ? (is_main_window ? 2u : 4u) : swapchain.GetImageCount();
++    // Otherwise frames are copied into the swapchain, so the pool can be larger than it.
 +    // With stale frames dropped, two spare frames keep emulation from waiting
 +    // on the panel unless it runs over twice the panel's refresh rate.
-+    const u32 num_images = swapchain.GetImageCount() + (drop_stale_frames ? 2 : 0);
++    const u32 num_images = use_front_buffer ? (is_main_window ? 2u : 4u)
++                                            : swapchain.GetImageCount() + (drop_stale_frames ? 2 : 0);
      const vk::Device device = instance.GetDevice();
  
      const vk::CommandPoolCreateInfo pool_info = {
-@@ -659,6 +664,12 @@ void PresentWindow::PresentThread(std::stop_token token) {
+@@ -682,6 +687,12 @@ void PresentWindow::PresentThread(std::stop_token token) {
          // Take the frame and notify anyone waiting
          Frame* frame = present_queue.front();
          present_queue.pop();
@@ -57,7 +59,7 @@ index c903ee8e9..7d92e0291 100644
          frame_cv.notify_one();
  
          // By exchanging the lock ownership we take the swapchain lock
-@@ -675,6 +686,28 @@ void PresentWindow::PresentThread(std::stop_token token) {
+@@ -698,6 +709,28 @@ void PresentWindow::PresentThread(std::stop_token token) {
      }
  }
  
@@ -87,10 +89,10 @@ index c903ee8e9..7d92e0291 100644
      Common::SetCurrentThreadName("VulkanPresent");
      Common::Checked::SetRole(Common::Checked::Role::Present);
 diff --git a/src/video_core/renderer_vulkan/vk_present_window.h b/src/video_core/renderer_vulkan/vk_present_window.h
-index 3c134bbc3..43e815bd2 100644
+index ee97a14c9..70884d352 100644
 --- a/src/video_core/renderer_vulkan/vk_present_window.h
 +++ b/src/video_core/renderer_vulkan/vk_present_window.h
-@@ -162,6 +162,9 @@ public:
+@@ -168,6 +168,9 @@ public:
  private:
      void PresentThread(std::stop_token token);
  
@@ -100,7 +102,7 @@ index 3c134bbc3..43e815bd2 100644
      void CopyToSwapchain(Frame* frame);
  
      // With frames that are images of the swapchain:
-@@ -233,6 +236,9 @@ private:
+@@ -240,6 +243,9 @@ private:
      /// Whether the swapchain shows every image and tells when, which pacing needs
      std::atomic_bool can_pace{};
      u32 next_present_id{};
