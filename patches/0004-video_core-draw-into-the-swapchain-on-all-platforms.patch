@@ -20,10 +20,10 @@ don't report a resize as out of date.
  2 files changed, 23 insertions(+), 3 deletions(-)
 
 diff --git a/src/video_core/renderer_vulkan/vk_present_window.cpp b/src/video_core/renderer_vulkan/vk_present_window.cpp
-index 1917c233d..0c42d0559 100644
+index fd04e0e59..4db8773d7 100644
 --- a/src/video_core/renderer_vulkan/vk_present_window.cpp
 +++ b/src/video_core/renderer_vulkan/vk_present_window.cpp
-@@ -129,12 +129,16 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
+@@ -126,12 +126,16 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
  #ifdef ANDROID
      const bool use_front_buffer = FrontBuffer::IsDisplayEligibleNow(
          is_main_window, low_refresh_rate, vsync_enabled, Settings::GetFrameLimit());
@@ -31,8 +31,8 @@ index 1917c233d..0c42d0559 100644
  #else
      const bool use_front_buffer = false;
  #endif
-+    // With a present thread, render straight into the swapchain images instead of copying into
-+    // them (unless Android scans out from a front buffer)
++    // With a present thread, render directly into the swapchain images instead of copying
++    // (except with Android's front-buffer scanout)
 +    draws_into_swapchain = use_present_thread && !use_front_buffer;
      UpdateDisplay();
      if (draws_into_swapchain) {
@@ -41,7 +41,7 @@ index 1917c233d..0c42d0559 100644
          MakeImageFrames();
          present_thread =
              std::jthread([this](std::stop_token token) { DirectPresentThread(token); });
-@@ -803,6 +807,17 @@ void PresentWindow::DirectPresentThread(std::stop_token token) {
+@@ -769,6 +773,17 @@ void PresentWindow::DirectPresentThread(std::stop_token token) {
  }
  
  bool PresentWindow::IsOutdated() {
@@ -59,7 +59,7 @@ index 1917c233d..0c42d0559 100644
      return swapchain.IsOutputOutdated() || swapchain.IsPresentModeOutdated();
  }
  
-@@ -886,8 +901,10 @@ bool PresentWindow::RemakeImages(bool new_surface, std::stop_token token) {
+@@ -852,8 +867,10 @@ bool PresentWindow::RemakeImages(bool new_surface, std::stop_token token) {
                  instance.GetPresentQueue().waitIdle();
              }
              DestroyImageFrames();
@@ -73,13 +73,13 @@ index 1917c233d..0c42d0559 100644
                  MakeImageFrames();
              }
 diff --git a/src/video_core/renderer_vulkan/vk_present_window.h b/src/video_core/renderer_vulkan/vk_present_window.h
-index 58e43ff51..69edea62c 100644
+index ee97a14c9..cbed54914 100644
 --- a/src/video_core/renderer_vulkan/vk_present_window.h
 +++ b/src/video_core/renderer_vulkan/vk_present_window.h
-@@ -301,6 +301,9 @@ private:
-     // counter for polling the window for a new one.
-     u32 drm_refresh_in_use{};
-     u32 drm_poll_frames{};
+@@ -291,6 +291,9 @@ private:
+     /// For the log: frames that got their image late, and for how long the render thread waited
+     std::atomic<u32> late_count{};
+     std::atomic<u64> late_wait_ns{};
 +    /// Window size the swapchain was last created for (direct path)
 +    u32 made_width{};
 +    u32 made_height{};
